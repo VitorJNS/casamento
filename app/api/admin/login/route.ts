@@ -1,55 +1,12 @@
-import { NextResponse } from "next/server";
-import { z } from "zod";
-
-import {
-  createAdminSession,
-  validateAdminPassword,
-} from "@/lib/admin-auth";
-import { clearCerimonialSession } from "@/lib/cerimonial-auth";
+import { handleStaffLogin } from "@/lib/staff-login";
 
 export const runtime = "nodejs";
 export const preferredRegion = "gru1";
 
-const loginSchema = z.object({
-  password: z.string().min(1),
-});
-
 export async function POST(request: Request) {
-  try {
-    const payload = loginSchema.parse(await request.json());
-
-    if (validateAdminPassword(payload.password)) {
-      await clearCerimonialSession();
-      await createAdminSession();
-
-      return NextResponse.json({
-        success: true,
-        destination: "/admin/convidados",
-        role: "admin",
-      });
-    }
-
-    return NextResponse.json(
-      {
-        error: {
-          code: "INVALID_CREDENTIALS",
-          message: "Senha invalida.",
-        },
-      },
-      { status: 401 },
-    );
-  } catch (error) {
-    return NextResponse.json(
-      {
-        error: {
-          code: "ADMIN_LOGIN_FAILED",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Nao foi possivel realizar o login.",
-        },
-      },
-      { status: 500 },
-    );
-  }
+  return handleStaffLogin(request, "admin", {
+    success: true,
+    destination: "/admin/convidados",
+    role: "admin",
+  });
 }

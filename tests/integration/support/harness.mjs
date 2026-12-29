@@ -11,6 +11,8 @@ export const TEST_ENV = {
   INFINITEPAY_WEBHOOK_SECRET: "qa-webhook-secret",
   RESEND_API_KEY: "re_qa_dummy",
   EMAIL_FROM: "QA <qa@example.com>",
+  // Token falso: os testes nunca falam com a Vercel Blob real.
+  BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_qatest_0000000000000000000000000000",
 };
 
 export const uid = () => randomUUID().replace(/-/g, "").slice(0, 10);

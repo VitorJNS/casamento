@@ -163,7 +163,17 @@ export async function POST(request: Request) {
           data: { status: "failed" },
         }),
       );
-      throw error;
+      // O detalhe (status/corpo da InfinitePay) vai para o log, nao para o convidado.
+      console.error(`Falha ao criar checkout na InfinitePay para o pedido ${publicId}.`, error);
+      return NextResponse.json(
+        {
+          error: {
+            code: "CHECKOUT_PROVIDER_FAILED",
+            message: "Nao conseguimos abrir o pagamento agora. Tente novamente em alguns instantes.",
+          },
+        },
+        { status: 502 },
+      );
     }
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -179,14 +189,12 @@ export async function POST(request: Request) {
       );
     }
 
+    console.error("Nao foi possivel criar o checkout.", error);
     return NextResponse.json(
       {
         error: {
           code: "CHECKOUT_CREATE_FAILED",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Nao foi possivel criar o checkout.",
+          message: "Nao foi possivel criar o checkout. Tente novamente em alguns instantes.",
         },
       },
       { status: 500 },

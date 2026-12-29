@@ -393,7 +393,7 @@ export function CerimonialDashboard({ guests, summary }: CerimonialDashboardProp
       {normalizedSearch ? (
         <p className="mt-4 text-sm text-zinc-600">
           Mostrando {displayedGuests.length} resultado{displayedGuests.length === 1 ? "" : "s"} para{" "}
-          <span className="font-medium text-zinc-900">"{search}"</span>.
+          <span className="font-medium text-zinc-900">&ldquo;{search}&rdquo;</span>.
         </p>
       ) : null}
 

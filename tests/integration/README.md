@@ -23,6 +23,9 @@ falha, o caminho do log do servidor e impresso no final.
 | Arquivo | O que cobre |
 | --- | --- |
 | `payments.test.mjs` | checkout, webhook (token, confirmacao via `payment_check`, valor, deduplicacao, atomicidade), reconciliacao (`check-status`) |
+| `rsvp.test.mjs` | busca de convite, familias, respostas parciais/repetidas, concorrencia, validacao, paineis |
+| `auth.test.mjs` | 401 em todas as rotas protegidas, paginas sem vazamento, isolamento entre papeis, cookies forjados/expirados, logout, limite de tentativas |
+| `misc.test.mjs` | paginas publicas, erros sem detalhes internos, convidados, fornecedores, contratos, reset (roda por ultimo) |
 | `support/mock-server.mjs` | mock da InfinitePay (`/links`, `/payment_check`) e da Resend (`/emails`) |
 | `support/harness.mjs` | runner minimo e helpers (`api`, `login`, `webhook`, `createOrder`, `approvePayment`, `createGuest`) |
 | `run.mjs` | sobe/derruba a infraestrutura e executa as suites |

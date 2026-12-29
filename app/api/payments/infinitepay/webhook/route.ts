@@ -32,7 +32,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: { code: "INVALID_WEBHOOK_TOKEN", message: "Token do webhook invalido." } }, { status: 401 });
     }
 
-    const payload = webhookSchema.parse(await request.json());
+    const rawPayload = await request.json().catch(() => null);
+    if (rawPayload === null || typeof rawPayload !== "object") {
+      return NextResponse.json({ error: { code: "INVALID_WEBHOOK_PAYLOAD", message: "Payload do webhook invalido." } }, { status: 400 });
+    }
+    const payload = webhookSchema.parse(rawPayload);
     if (!payload.order_nsu) {
       return NextResponse.json({ error: { code: "MISSING_ORDER_NSU", message: "Webhook sem order_nsu." } }, { status: 400 });
     }

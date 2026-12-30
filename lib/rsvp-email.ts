@@ -179,7 +179,7 @@ export async function sendRsvpCoupleEmail(input: RsvpCoupleEmailInput) {
     return { skipped: true };
   }
   const rendered = renderRsvpCoupleEmail(input);
-  const response = await fetch("https://api.resend.com/emails", {
+  const response = await fetch(`${env.RESEND_API_BASE_URL}/emails`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${env.RESEND_API_KEY}`,
@@ -349,7 +349,7 @@ export async function sendRsvpConfirmationEmail(input: RsvpEmailInput) {
   }
 
   const rendered = renderRsvpConfirmationEmail(input);
-  const response = await fetch("https://api.resend.com/emails", {
+  const response = await fetch(`${env.RESEND_API_BASE_URL}/emails`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${env.RESEND_API_KEY}`,

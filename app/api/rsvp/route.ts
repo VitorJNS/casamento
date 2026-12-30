@@ -12,7 +12,7 @@ import {
 import { sendRsvpConfirmationEmail, sendRsvpCoupleEmail } from "@/lib/rsvp-email";
 import {
   ensureGuestListTable,
-  ensureRsvpTable,
+  ensurePresenceTables,
   getGuestListColumnAvailability,
   normalizeWhatsapp,
   RSVP_TAG,
@@ -32,8 +32,32 @@ const rsvpSchema = z.object({
   guestName: z.string().trim().min(2).max(140),
   email: z.string().trim().email().max(160),
   note: z.string().trim().max(600).optional(),
-  guests: z.array(guestResponseSchema).min(1).max(20),
+  guests: z
+    .array(guestResponseSchema)
+    .min(1)
+    .max(20)
+    .refine((guests) => new Set(guests.map((guest) => guest.guestId)).size === guests.length, {
+      message: "Cada convidado pode aparecer uma unica vez na resposta.",
+    }),
 });
+
+/** Erro de regra de negocio do RSVP: vira resposta 4xx com mensagem para o convidado. */
+class RsvpRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type RawQueryClient = { $queryRawUnsafe: ReturnType<typeof getPrisma>["$queryRawUnsafe"] };
+
+/** Escapa os curingas do ILIKE para que a busca trate o que foi digitado como texto. */
+function escapeLikePattern(value: string) {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
 
 function mapGuestRow(row: GuestListEntryRow) {
   return {
@@ -114,11 +138,11 @@ async function searchGuestsByName(name: string) {
       SELECT ${guestSelectSql(columns)}
       FROM guest_list_entries
       WHERE is_active = TRUE
-        AND guest_name ILIKE $1
+        AND guest_name ILIKE $1 ESCAPE '\\'
       ORDER BY guest_name ASC
       LIMIT 10
     `,
-    `%${normalizedName}%`,
+    `%${escapeLikePattern(normalizedName)}%`,
     );
   });
 }
@@ -179,13 +203,13 @@ async function loadInviteGroupByGuestId(guestId: string) {
   });
 }
 
-async function loadLatestGuestResponses(guestIds: string[]) {
+async function loadLatestGuestResponses(guestIds: string[], client?: RawQueryClient) {
   if (guestIds.length === 0) {
     return new Map<string, "confirmed" | "declined">();
   }
 
   const rows = await withPrismaRetry(async () => {
-    const prisma = getPrisma();
+    const prisma = client ?? getPrisma();
 
     return prisma.$queryRawUnsafe<LatestGuestResponseRow[]>(
     `
@@ -219,6 +243,8 @@ async function loadLatestGuestResponses(guestIds: string[]) {
 
 export async function GET(request: NextRequest) {
   try {
+    // A busca consulta rsvp_confirmations: num banco novo a tabela ainda nao existe.
+    await ensurePresenceTables();
     const guestId = request.nextUrl.searchParams.get("guestId")?.trim();
     const name = request.nextUrl.searchParams.get("name")?.trim();
 
@@ -312,20 +338,20 @@ export async function POST(request: Request) {
   const metric = startRequestMetric("/api/rsvp", "POST", request);
   try {
     const payload = rsvpSchema.parse(await request.json());
-    await ensureRsvpTable();
-    await ensureGuestListTable();
+    await ensurePresenceTables();
 
     const invitedGuests = await loadInviteGroupByGuestId(payload.lookupGuestId);
+    const lookupGuest = invitedGuests.find((guest) => guest.id === payload.lookupGuestId);
+    if (!lookupGuest) {
+      throw new RsvpRequestError(404, "INVITE_NOT_FOUND", "Nao encontramos esse convite na lista.");
+    }
     const invitedGuestMap = new Map(invitedGuests.map((guest) => [guest.id, guest]));
-    const latestResponses = await loadLatestGuestResponses(
-      invitedGuests.map((guest) => guest.id),
-    );
 
     const normalizedGuestResponses = payload.guests.map((guest) => {
       const invitedGuest = invitedGuestMap.get(guest.guestId);
 
       if (!invitedGuest) {
-        throw new Error("Um dos convidados selecionados nao pertence a este convite.");
+        throw new RsvpRequestError(400, "GUEST_NOT_IN_INVITE", "Um dos convidados selecionados nao pertence a este convite.");
       }
 
       return {
@@ -335,18 +361,6 @@ export async function POST(request: Request) {
       };
     });
 
-    const alreadyRespondedGuests = normalizedGuestResponses.filter((guest) =>
-      latestResponses.has(guest.guestId),
-    );
-
-    if (alreadyRespondedGuests.length > 0) {
-      throw new Error(
-        `Estes convidados ja responderam anteriormente: ${alreadyRespondedGuests
-          .map((guest) => guest.guestName)
-          .join(", ")}.`,
-      );
-    }
-
     const prisma = getPrisma();
     const id = `rsvp_${crypto.randomUUID().replace(/-/g, "")}`;
     const confirmedGuests = normalizedGuestResponses.filter(
@@ -355,41 +369,65 @@ export async function POST(request: Request) {
     const confirmedChildren = confirmedGuests.filter(
       (guest) => invitedGuestMap.get(guest.guestId)?.is_child,
     ).length;
-    const respondentName =
-      invitedGuestMap.get(payload.lookupGuestId)?.guest_name ??
-      normalizedGuestResponses[0]?.guestName ??
-      payload.guestName;
+    const respondentName = lookupGuest.guest_name;
 
+    // A checagem "ja respondeu" e a gravacao acontecem sob um lock do convite, na mesma
+    // transacao: dois envios simultaneos da mesma familia nao gravam respostas duplicadas.
     await withPrismaRetry(() =>
-      prisma.$executeRawUnsafe(
-      `
-        INSERT INTO rsvp_confirmations (
+      prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          "SELECT pg_advisory_xact_lock(hashtext($1))",
+          `rsvp:${getInviteGroupKey(lookupGuest)}`,
+        );
+
+        const latestResponses = await loadLatestGuestResponses(
+          invitedGuests.map((guest) => guest.id),
+          tx,
+        );
+        const alreadyRespondedGuests = normalizedGuestResponses.filter((guest) =>
+          latestResponses.has(guest.guestId),
+        );
+
+        if (alreadyRespondedGuests.length > 0) {
+          throw new RsvpRequestError(
+            409,
+            "ALREADY_RESPONDED",
+            `Estes convidados ja responderam anteriormente: ${alreadyRespondedGuests
+              .map((guest) => guest.guestName)
+              .join(", ")}.`,
+          );
+        }
+
+        await tx.$executeRawUnsafe(
+          `
+            INSERT INTO rsvp_confirmations (
+              id,
+              guest_name,
+              whatsapp,
+              whatsapp_normalized,
+              email,
+              attendance,
+              guest_count,
+              child_count,
+              companion_names,
+              guest_responses,
+              note,
+              updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, CURRENT_TIMESTAMP)
+          `,
           id,
-          guest_name,
-          whatsapp,
-          whatsapp_normalized,
-          email,
-          attendance,
-          guest_count,
-          child_count,
-          companion_names,
-          guest_responses,
-          note,
-          updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, CURRENT_TIMESTAMP)
-      `,
-      id,
-      respondentName,
-      invitedGuests[0]?.whatsapp ?? "",
-      normalizeWhatsapp(invitedGuests[0]?.whatsapp ?? ""),
-      payload.email ?? null,
-      confirmedGuests.length > 0 ? "confirmed" : "declined",
-      confirmedGuests.length,
-      confirmedChildren,
-      JSON.stringify([]),
-      JSON.stringify(normalizedGuestResponses),
-      payload.note ?? null,
-      ),
+          respondentName,
+          lookupGuest.whatsapp ?? "",
+          normalizeWhatsapp(lookupGuest.whatsapp ?? ""),
+          payload.email ?? null,
+          confirmedGuests.length > 0 ? "confirmed" : "declined",
+          confirmedGuests.length,
+          confirmedChildren,
+          JSON.stringify([]),
+          JSON.stringify(normalizedGuestResponses),
+          payload.note ?? null,
+        );
+      }),
     );
 
     const emailInput = {
@@ -439,15 +477,21 @@ export async function POST(request: Request) {
       );
     }
 
+    if (error instanceof RsvpRequestError) {
+      finishRequestMetric(metric, error.status);
+      return NextResponse.json(
+        { error: { code: error.code, message: error.message } },
+        { status: error.status },
+      );
+    }
+
     failRequestMetric(metric, error);
+    console.error("Nao foi possivel registrar a confirmacao de presenca.", error);
     return NextResponse.json(
       {
         error: {
           code: "RSVP_SAVE_FAILED",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Nao foi possivel registrar a confirmacao.",
+          message: "Nao foi possivel registrar a confirmacao. Aguarde alguns segundos e tente novamente.",
         },
       },
       { status: 500 },

@@ -43,7 +43,35 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const result = await get(pathname, { access: "private" });
+  // So os PDFs enviados pelo cadastro de fornecedores (mesma regra do upload/delete).
+  if (!pathname.startsWith("supplier-contracts/") || pathname.split("/").includes("..")) {
+    return NextResponse.json(
+      {
+        error: {
+          code: "INVALID_PATHNAME",
+          message: "Contrato invalido.",
+        },
+      },
+      { status: 400 },
+    );
+  }
+
+  let result: Awaited<ReturnType<typeof get>>;
+  try {
+    result = await get(pathname, { access: "private" });
+  } catch (error) {
+    const notFound = error instanceof Error && /not ?found/i.test(`${error.name} ${error.message}`);
+    if (!notFound) console.error("Nao foi possivel abrir o contrato no Blob.", error);
+    return NextResponse.json(
+      {
+        error: {
+          code: notFound ? "CONTRACT_NOT_FOUND" : "CONTRACT_VIEW_FAILED",
+          message: notFound ? "Contrato nao encontrado." : "Nao foi possivel abrir o contrato agora.",
+        },
+      },
+      { status: notFound ? 404 : 502 },
+    );
+  }
 
   if (result?.statusCode !== 200) {
     return new NextResponse("Contrato nao encontrado.", { status: 404 });

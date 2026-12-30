@@ -93,10 +93,12 @@ export function WeddingMusicPlayer() {
       });
     }
 
+    // Fora do corpo do efeito (setState sincrono num efeito causa render em cascata).
+    const showControlNowId = userPausedRef.current
+      ? window.setTimeout(() => setShowControl(true), 0)
+      : undefined;
     if (!userPausedRef.current) {
       void playAudio();
-    } else {
-      setShowControl(true);
     }
 
     const handleFirstInteraction = () => {
@@ -130,6 +132,7 @@ export function WeddingMusicPlayer() {
       persistMusicState();
       autoplayDelayIds.forEach((timeoutId) => window.clearTimeout(timeoutId));
       window.clearTimeout(fallbackDelayId);
+      window.clearTimeout(showControlNowId);
       window.clearInterval(persistIntervalId);
       audio.removeEventListener("canplay", handleFirstInteraction);
       audio.removeEventListener("loadedmetadata", restoreMusicPosition);

@@ -2,24 +2,44 @@ import { revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { checkInfinitePayPayment } from "@/lib/infinitepay";
 import { ORDERS_TAG } from "@/lib/orders";
+import {
+  markOrderPaid,
+  PaymentCheckUnavailableError,
+  verifyInfinitePayPayment,
+} from "@/lib/payment-confirmation";
 import { getPrisma, withPrismaRetry } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 export const preferredRegion = "gru1";
 
+const optionalId = z.string().trim().min(1).max(200).optional();
+
 const schema = z.object({
-  publicId: z.string().min(1).optional(),
-  orderNsu: z.string().min(1).optional(),
+  publicId: optionalId,
+  orderNsu: optionalId,
+  // Vem do redirect da InfinitePay para /pagamento/sucesso. So e usado para CONSULTAR
+  // a InfinitePay junto com o order_nsu do proprio pedido; nunca e confiado diretamente.
+  transactionNsu: optionalId,
+  slug: optionalId,
 });
 
+function pickString(...values: unknown[]) {
+  return values.find((value): value is string => typeof value === "string" && value.trim() !== "");
+}
+
+/**
+ * Reconciliacao manual para quando o webhook nao chega. Nunca rebaixa um pedido:
+ * so muda o status quando a InfinitePay confirma o pagamento.
+ */
 export async function POST(request: Request) {
   try {
     const rawBody = await request.json().catch(() => ({}));
     const payload = schema.parse({
-      publicId: typeof rawBody?.publicId === "string" ? rawBody.publicId : typeof rawBody?.orderId === "string" ? rawBody.orderId : undefined,
-      orderNsu: typeof rawBody?.orderNsu === "string" ? rawBody.orderNsu : typeof rawBody?.order_nsu === "string" ? rawBody.order_nsu : undefined,
+      publicId: pickString(rawBody?.publicId, rawBody?.orderId),
+      orderNsu: pickString(rawBody?.orderNsu, rawBody?.order_nsu),
+      transactionNsu: pickString(rawBody?.transactionNsu, rawBody?.transaction_nsu),
+      slug: pickString(rawBody?.slug, rawBody?.invoiceSlug, rawBody?.invoice_slug),
     });
 
     if (!payload.publicId && !payload.orderNsu) {
@@ -27,50 +47,74 @@ export async function POST(request: Request) {
     }
 
     const prisma = getPrisma();
-    const order = await withPrismaRetry(() =>
+    const findOrder = () =>
       prisma.order.findFirst({
-      where: payload.publicId ? { publicId: payload.publicId } : { providerOrderNsu: payload.orderNsu },
-      }),
-    );
+        where: payload.publicId ? { publicId: payload.publicId } : { providerOrderNsu: payload.orderNsu },
+      });
+    const order = await withPrismaRetry(findOrder);
 
     if (!order || !order.providerOrderNsu) {
       return NextResponse.json({ error: { code: "ORDER_NOT_FOUND", message: "Pedido nao encontrado para reconciliacao." } }, { status: 404 });
     }
 
-    const payment = await checkInfinitePayPayment({
-      orderNsu: order.providerOrderNsu,
-      transactionNsu: order.providerTransactionNsu,
-      slug: order.providerSlug,
-    });
+    const respond = (current: { publicId: string; status: string; paymentMethod: string | null }) =>
+      NextResponse.json({
+        publicId: current.publicId,
+        status: current.status,
+        paid: current.status === "paid",
+        paymentMethod: current.paymentMethod,
+      });
 
-    if (payment.success === false && payment.message) {
-      return NextResponse.json({ error: { code: "PAYMENT_CHECK_NOT_CONFIRMED", message: payment.message } }, { status: 400 });
+    if (order.status === "paid") {
+      return respond(order);
     }
 
-    const updated = await withPrismaRetry(() =>
-      prisma.order.update({
-      where: { id: order.id },
-      data: {
-        status: payment.paid ? "paid" : "pending_payment",
-        paymentMethod: payment.capture_method ?? order.paymentMethod,
-        paidCents: payment.paid_amount ?? order.paidCents,
-        paidAt: payment.paid ? order.paidAt ?? new Date() : order.paidAt,
-      },
-      include: { items: true },
-      }),
-    );
+    // Pedido cujo link nem chegou a ser criado nao tem pagamento para reconciliar.
+    if (order.status === "failed" || order.status === "canceled" || order.status === "expired") {
+      return respond(order);
+    }
 
-    revalidateTag(ORDERS_TAG, { expire: 0 });
-    return NextResponse.json({
-      publicId: updated.publicId,
-      status: updated.status,
-      paid: payment.paid,
-      paymentMethod: updated.paymentMethod,
+    const verification = await verifyInfinitePayPayment(order, {
+      transactionNsu: payload.transactionNsu ?? order.providerTransactionNsu,
+      slug: payload.slug ?? order.providerSlug,
     });
+
+    if (!verification.confirmed) {
+      if (order.status === "checkout_created" && verification.reason !== "missing_reference") {
+        // O convidado voltou do checkout, mas a InfinitePay ainda nao confirmou.
+        const updated = await withPrismaRetry(() =>
+          prisma.order.updateMany({ where: { id: order.id, status: "checkout_created" }, data: { status: "pending_payment" } }),
+        );
+        if (updated.count) revalidateTag(ORDERS_TAG, { expire: 0 });
+      }
+      return respond((await withPrismaRetry(findOrder)) ?? order);
+    }
+
+    await markOrderPaid({
+      order,
+      payment: verification.payment,
+      source: "payment_check",
+      providerPayload: {
+        source: "payment_check",
+        order_nsu: order.providerOrderNsu,
+        transaction_nsu: verification.payment.transactionNsu,
+        invoice_slug: verification.payment.slug,
+        amount: verification.payment.chargedCents,
+        paid_amount: verification.payment.paidCents,
+        capture_method: verification.payment.captureMethod,
+      },
+    });
+
+    return respond((await withPrismaRetry(findOrder)) ?? order);
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: { code: "INVALID_REQUEST", message: "Pedido invalido para reconciliacao.", details: error.flatten() } }, { status: 400 });
     }
-    return NextResponse.json({ error: { code: "PAYMENT_CHECK_FAILED", message: error instanceof Error ? error.message : "Nao foi possivel verificar o pagamento." } }, { status: 500 });
+    if (error instanceof PaymentCheckUnavailableError) {
+      console.error("InfinitePay indisponivel na reconciliacao.", error.cause);
+      return NextResponse.json({ error: { code: "PAYMENT_CHECK_UNAVAILABLE", message: "Nao conseguimos consultar a InfinitePay agora. Tente novamente em alguns instantes." } }, { status: 502 });
+    }
+    console.error("Nao foi possivel verificar o pagamento.", error);
+    return NextResponse.json({ error: { code: "PAYMENT_CHECK_FAILED", message: "Nao foi possivel verificar o pagamento." } }, { status: 500 });
   }
 }

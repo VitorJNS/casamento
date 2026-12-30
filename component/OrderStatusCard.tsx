@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { settlePaidCheckout } from "@/lib/cart-storage";
+
 type OrderStatusResponse = {
   publicId: string;
   status: string;
@@ -12,7 +14,19 @@ type OrderStatusResponse = {
   items: Array<{ id: string; title: string; quantity: number; lineTotalLabel: string }>;
 };
 
-export function OrderStatusCard({ orderId, orderNsu, autoCheck = false }: { orderId?: string; orderNsu?: string; autoCheck?: boolean }) {
+export function OrderStatusCard({
+  orderId,
+  orderNsu,
+  transactionNsu,
+  slug,
+  autoCheck = false,
+}: {
+  orderId?: string;
+  orderNsu?: string;
+  transactionNsu?: string;
+  slug?: string;
+  autoCheck?: boolean;
+}) {
   const [data, setData] = useState<OrderStatusResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -46,7 +60,7 @@ export function OrderStatusCard({ orderId, orderNsu, autoCheck = false }: { orde
       const response = await fetch("/api/payments/infinitepay/check-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ publicId: orderId, orderId, orderNsu, order_nsu: orderNsu }),
+        body: JSON.stringify({ publicId: orderId, orderNsu, transactionNsu, slug }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error?.message ?? "Nao foi possivel verificar o pagamento.");
@@ -70,6 +84,11 @@ export function OrderStatusCard({ orderId, orderNsu, autoCheck = false }: { orde
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoCheck, orderId, orderNsu]);
 
+  // Pagamento confirmado: os presentes desse pedido saem do carrinho salvo no navegador.
+  useEffect(() => {
+    if (data?.status === "paid") settlePaidCheckout(data.publicId);
+  }, [data?.status, data?.publicId]);
+
   const helperText = useMemo(() => {
     if (!data) return "";
     return data.status === "paid"
@@ -79,8 +98,9 @@ export function OrderStatusCard({ orderId, orderNsu, autoCheck = false }: { orde
 
   if (!orderId && !orderNsu) return <div className="rounded-[28px] border border-zinc-200 bg-white/80 p-5 shadow-sm"><p className="text-sm text-zinc-600">Nao encontramos o identificador do pedido para acompanhar este pagamento.</p></div>;
   if (isLoading) return <div className="rounded-[28px] border border-zinc-200 bg-white/80 p-5 shadow-sm"><p className="text-sm text-zinc-600">Carregando status do pedido...</p></div>;
-  if (errorMessage) return <div className="rounded-[28px] border border-rose-200 bg-rose-50 p-5 shadow-sm"><p className="text-sm text-rose-700">{errorMessage}</p></div>;
-  if (!data) return null;
+  // O erro aparece junto do pedido: uma falha ao consultar a InfinitePay nao esconde o status ja conhecido.
+  const errorBanner = errorMessage ? <div className="rounded-[28px] border border-rose-200 bg-rose-50 p-5 shadow-sm"><p className="text-sm text-rose-700">{errorMessage}</p></div> : null;
+  if (!data) return errorBanner;
 
   return (
     <div className="rounded-[28px] border border-zinc-200 bg-white/85 p-5 shadow-sm">
@@ -94,6 +114,7 @@ export function OrderStatusCard({ orderId, orderNsu, autoCheck = false }: { orde
         </button>
       </div>
       <p className="mt-3 text-sm text-zinc-600">{helperText}</p>
+      {errorBanner ? <div className="mt-4">{errorBanner}</div> : null}
       <div className="mt-5 rounded-[24px] border border-zinc-200 bg-zinc-50/80 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
           <span className="text-zinc-600">Total do pedido</span>

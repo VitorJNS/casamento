@@ -1,10 +1,12 @@
-import { revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { getOptionalServerEnv } from "@/lib/env";
-import { buildGiftPaidEmail, sendGiftStatusEmail } from "@/lib/gift-email";
-import { ORDERS_TAG } from "@/lib/orders";
+import {
+  markOrderPaid,
+  PaymentCheckUnavailableError,
+  verifyInfinitePayPayment,
+} from "@/lib/payment-confirmation";
 import { getPrisma, withPrismaRetry } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -21,6 +23,7 @@ const webhookSchema = z.object({
   receipt_url: z.string().url().optional(),
 });
 
+// Qualquer resposta fora de 2xx faz a InfinitePay reenviar o webhook.
 export async function POST(request: Request) {
   try {
     const env = getOptionalServerEnv();
@@ -29,86 +32,71 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: { code: "INVALID_WEBHOOK_TOKEN", message: "Token do webhook invalido." } }, { status: 401 });
     }
 
-    const payload = webhookSchema.parse(await request.json());
+    const rawPayload = await request.json().catch(() => null);
+    if (rawPayload === null || typeof rawPayload !== "object") {
+      return NextResponse.json({ error: { code: "INVALID_WEBHOOK_PAYLOAD", message: "Payload do webhook invalido." } }, { status: 400 });
+    }
+    const payload = webhookSchema.parse(rawPayload);
     if (!payload.order_nsu) {
       return NextResponse.json({ error: { code: "MISSING_ORDER_NSU", message: "Webhook sem order_nsu." } }, { status: 400 });
     }
 
     const prisma = getPrisma();
-    const orWhere: Array<{ providerOrderNsu?: string; providerTransactionNsu?: string }> = [{ providerOrderNsu: payload.order_nsu }];
-    if (payload.transaction_nsu) orWhere.push({ providerTransactionNsu: payload.transaction_nsu });
-
     const order = await withPrismaRetry(() =>
-      prisma.order.findFirst({ where: { OR: orWhere } }),
+      prisma.order.findUnique({ where: { providerOrderNsu: payload.order_nsu } }),
     );
     if (!order) {
       return NextResponse.json({ error: { code: "ORDER_NOT_FOUND", message: "Pedido do webhook nao encontrado." } }, { status: 404 });
     }
 
-    const dedupeKey = payload.transaction_nsu ?? `${payload.order_nsu}:${payload.invoice_slug ?? "no-slug"}:${payload.paid_amount ?? payload.amount ?? 0}`;
-    try {
-      await withPrismaRetry(() =>
-        prisma.paymentEvent.create({
-        data: {
-          orderId: order.id,
-          providerEventId: payload.transaction_nsu,
-          dedupeKey,
-          providerPayload: payload,
-          status: "received",
-          processedAt: new Date(),
-        },
-        }),
-      );
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "P2002") {
-        return NextResponse.json({ received: true, deduplicated: true });
+    // Reenvio de um pagamento ja aplicado: responde rapido, sem consultar a InfinitePay.
+    if (order.status === "paid" && payload.transaction_nsu && order.providerTransactionNsu === payload.transaction_nsu) {
+      if (payload.receipt_url && !order.receiptUrl) {
+        // Pago pela reconciliacao (que nao recebe recibo): o webhook tardio completa o link.
+        await withPrismaRetry(() =>
+          prisma.order.update({ where: { id: order.id }, data: { receiptUrl: payload.receipt_url } }),
+        );
       }
-      throw error;
+      return NextResponse.json({ received: true, deduplicated: true });
     }
 
-    const updatedOrder = await withPrismaRetry(() =>
-      prisma.order.update({
-      where: { id: order.id },
-      data: {
-        status: "paid",
-        paidCents: payload.paid_amount ?? payload.amount ?? order.subtotalCents,
-        paymentMethod: payload.capture_method ?? order.paymentMethod,
-        providerSlug: payload.invoice_slug ?? order.providerSlug,
-        providerTransactionNsu: payload.transaction_nsu ?? order.providerTransactionNsu,
-        receiptUrl: payload.receipt_url ?? order.receiptUrl,
-        paidAt: new Date(),
-      },
-      include: { items: true },
-      }),
-    );
+    const verification = await verifyInfinitePayPayment(order, {
+      transactionNsu: payload.transaction_nsu,
+      slug: payload.invoice_slug,
+    });
 
-    try {
-      await sendGiftStatusEmail(
-        buildGiftPaidEmail({
-          publicId: updatedOrder.publicId,
-          guestName: updatedOrder.guestName,
-          guestEmail: updatedOrder.guestEmail,
-          subtotalCents: updatedOrder.subtotalCents,
-          paidCents: updatedOrder.paidCents,
-          paymentMethod: updatedOrder.paymentMethod,
-          receiptUrl: updatedOrder.receiptUrl,
-          items: updatedOrder.items.map((item) => ({
-            title: item.titleSnapshot,
-            quantity: item.quantity,
-            lineTotalCents: item.lineTotalCents,
-          })),
-        }),
+    if (!verification.confirmed) {
+      console.warn(`Webhook nao confirmado pela InfinitePay (${verification.reason}) para o pedido ${order.publicId}.`);
+      return NextResponse.json(
+        {
+          error: {
+            code: "PAYMENT_NOT_CONFIRMED",
+            message: "Pagamento nao confirmado pela InfinitePay.",
+            details: { reason: verification.reason },
+          },
+        },
+        { status: 400 },
       );
-    } catch (emailError) {
-      console.error("Nao foi possivel enviar email de confirmacao do presente.", emailError);
     }
 
-    revalidateTag(ORDERS_TAG, { expire: 0 });
-    return NextResponse.json({ received: true });
+    const result = await markOrderPaid({
+      order,
+      payment: verification.payment,
+      receiptUrl: payload.receipt_url,
+      source: "webhook",
+      providerPayload: payload,
+    });
+
+    return NextResponse.json({ received: true, deduplicated: result.outcome === "already_processed" });
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: { code: "INVALID_WEBHOOK_PAYLOAD", message: "Payload do webhook invalido.", details: error.flatten() } }, { status: 400 });
     }
-    return NextResponse.json({ error: { code: "WEBHOOK_PROCESSING_FAILED", message: error instanceof Error ? error.message : "Nao foi possivel processar o webhook." } }, { status: 500 });
+    if (error instanceof PaymentCheckUnavailableError) {
+      console.error("InfinitePay indisponivel ao confirmar webhook.", error.cause);
+      return NextResponse.json({ error: { code: "PAYMENT_CHECK_UNAVAILABLE", message: error.message } }, { status: 502 });
+    }
+    console.error("Nao foi possivel processar o webhook da InfinitePay.", error);
+    return NextResponse.json({ error: { code: "WEBHOOK_PROCESSING_FAILED", message: "Nao foi possivel processar o webhook." } }, { status: 500 });
   }
 }

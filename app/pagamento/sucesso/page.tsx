@@ -28,7 +28,13 @@ export default async function PaymentSuccessPage({
           </Link>
         </div>
         <div className="mt-6">
-          <OrderStatusCard orderId={params.orderId} orderNsu={params.order_nsu} autoCheck={autoCheck} />
+          <OrderStatusCard
+            orderId={params.orderId}
+            orderNsu={params.order_nsu}
+            transactionNsu={params.transaction_nsu}
+            slug={params.slug}
+            autoCheck={autoCheck}
+          />
         </div>
       </div>
     </main>

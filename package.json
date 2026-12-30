@@ -11,7 +11,9 @@
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "test:suppliers": "node scripts/check-supplier-form.mjs",
-    "test:guests": "node scripts/check-guest-refresh.mjs"
+    "test:guests": "node scripts/check-guest-refresh.mjs",
+    "test:integration": "node tests/integration/run.mjs",
+    "test:robo": "node tests/robot/robo.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.18.0",
@@ -30,6 +32,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "embedded-postgres": "^17.5.0-beta.15",
     "eslint": "^9",
     "eslint-config-next": "16.1.6",
     "playwright": "^1.63.0",

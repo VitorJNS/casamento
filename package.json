@@ -12,7 +12,8 @@
     "prisma:push": "prisma db push",
     "test:suppliers": "node scripts/check-supplier-form.mjs",
     "test:guests": "node scripts/check-guest-refresh.mjs",
-    "test:integration": "node tests/integration/run.mjs"
+    "test:integration": "node tests/integration/run.mjs",
+    "test:robo": "node tests/robot/robo.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.18.0",

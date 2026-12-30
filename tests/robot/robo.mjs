@@ -272,6 +272,31 @@ try {
     return popup;
   }
 
+  /** Itens do carrinho salvo no navegador do comprador (espera ate bater com o esperado). */
+  async function expectCart(page, expectedCount, message) {
+    const deadline = Date.now() + 10_000;
+    let items = [];
+    for (;;) {
+      items = await page.evaluate(() => JSON.parse(window.localStorage.getItem("casamento-cart-v1") || "[]"));
+      const count = items.reduce((sum, item) => sum + item.quantity, 0);
+      if (count === expectedCount) return items;
+      if (Date.now() > deadline) throw new Error(`${message}: esperava ${expectedCount} item(ns) no carrinho, achei ${count} (${JSON.stringify(items)})`);
+      await page.waitForTimeout(250);
+    }
+  }
+
+  /** O contador de itens na tela da lista de presentes. */
+  async function expectCartBadge(page, expectedCount) {
+    if (MOBILE) {
+      const bar = page.locator("[data-mobile-cart-bar]");
+      if (expectedCount === 0) await bar.waitFor({ state: "detached" });
+      else await bar.filter({ hasText: `${expectedCount} itens no carrinho` }).waitFor();
+    } else {
+      const label = expectedCount === 0 ? "Nenhum item" : `${expectedCount} ${expectedCount === 1 ? "item" : "itens"}`;
+      await page.locator("#presentes").getByRole("button", { name: /Ver carrinho/ }).filter({ hasText: label }).filter({ visible: true }).waitFor();
+    }
+  }
+
   const latestOrder = (buyer) =>
     prisma.order.findFirst({ where: { guestName: buyer }, orderBy: { createdAt: "desc" }, include: { paymentEvents: true, items: true } });
 
@@ -295,6 +320,16 @@ try {
       check(order.items.length === 2 && order.items.some((item) => item.quantity === 2), "pedido deveria ter 2 presentes, um com quantidade 2");
     });
 
+    await step("Com o checkout aberto, coloca mais um presente no carrinho", buyer, async () => {
+      await buyer.bringToFront();
+      const add = buyer.locator("#presentes").getByRole("button", { name: "Adicionar", exact: true }).first();
+      await add.scrollIntoViewIfNeeded();
+      await add.click();
+      await buyer.getByRole("button", { name: "Adicionar mais itens" }).click();
+      await expectCart(buyer, 4, "carrinho com os 3 do pedido + 1 novo");
+      await popup.bringToFront();
+    });
+
     await step("Paga com Pix e volta para a tela de sucesso com status Pago", () => popup ?? buyer, async () => {
       await popup.getByRole("button", { name: "Pagar com Pix" }).click();
       await popup.waitForURL((url) => url.pathname === "/pagamento/sucesso");
@@ -305,6 +340,13 @@ try {
       const delivery = mock.webhookDeliveries.at(-1);
       check(delivery?.status === 200, `webhook deveria responder 200, respondeu ${delivery?.status}: ${delivery?.body}`);
       check(mock.emailsTo(`pix-${run}@example.com`).length === 1, "comprador deveria receber 1 email");
+    });
+
+    await step("Carrinho fica so com o presente que nao foi pago", buyer, async () => {
+      await buyer.bringToFront();
+      await expectCart(buyer, 1, "depois do pagamento");
+      await expectCartBadge(buyer, 1);
+      await popup.bringToFront();
     });
 
     await step("Recarregar a tela de sucesso nao duplica nada", () => popup ?? buyer, async () => {
@@ -339,6 +381,12 @@ try {
       check(order.status === "paid", `pedido deveria estar pago, esta ${order.status}`);
       check(order.paymentEvents.length === 1, `esperava 1 evento de pagamento, achei ${order.paymentEvents.length}`);
     });
+
+    await step("Carrinho esvazia depois do pagamento", buyer, async () => {
+      await buyer.bringToFront();
+      await expectCart(buyer, 0, "depois do pagamento");
+      await expectCartBadge(buyer, 0);
+    });
     await popup?.close();
   });
 
@@ -358,6 +406,13 @@ try {
       const order = await latestOrder(buyers.cancel);
       check(order.status !== "paid", "pedido cancelado nao pode estar pago");
       check(mock.emailsTo(`desiste-${run}@example.com`).length === 0, "nao deveria mandar email de presente pago");
+    });
+
+    await step("Carrinho continua com o presente para tentar de novo", buyer, async () => {
+      await popup.close();
+      await buyer.bringToFront();
+      await expectCart(buyer, 1, "depois de desistir");
+      await expectCartBadge(buyer, 1);
     });
     await popup?.close();
   });

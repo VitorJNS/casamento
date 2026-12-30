@@ -5,17 +5,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { WeddingGiftList } from "@/component/WeddingGiftList";
+import {
+  CART_STORAGE_KEY,
+  type CartItem,
+  parseCart,
+  readCartStorage,
+  rememberPendingCheckout,
+} from "@/lib/cart-storage";
 import { formatPriceCents } from "@/lib/currency";
 import type { DisplayGift } from "@/lib/gifts";
 
-type CartItem = { giftId: string; quantity: number };
 type CheckoutState = {
   guestName: string;
   guestEmail: string;
   guestMessage: string;
 };
-
-const CART_STORAGE_KEY = "casamento-cart-v1";
 
 function escapeHtml(value: string) {
   return value
@@ -24,18 +28,6 @@ function escapeHtml(value: string) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
-}
-
-function readCartStorage(): CartItem[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
 }
 
 function SvgIcon({
@@ -188,6 +180,16 @@ export function GiftRegistry({
     }
   }, [cart, cartHydrated]);
 
+  // O checkout abre em outra aba: quando o pagamento e confirmado la, a tela de retorno
+  // tira os itens pagos do carrinho salvo. Esta aba acompanha a mudanca.
+  useEffect(() => {
+    function handleStorage(event: StorageEvent) {
+      if (event.key === CART_STORAGE_KEY) setCart(parseCart(event.newValue));
+    }
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
   useEffect(() => {
     if (typeof document === "undefined") return;
 
@@ -308,6 +310,10 @@ export function GiftRegistry({
     }
 
     try {
+      const orderItems = cartDetails.map((item) => ({
+        giftId: item.gift.id,
+        quantity: item.quantity,
+      }));
       const response = await fetch("/api/cart/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -315,10 +321,7 @@ export function GiftRegistry({
           guestName: checkoutState.guestName,
           guestEmail: checkoutState.guestEmail,
           guestMessage: checkoutState.guestMessage,
-          items: cartDetails.map((item) => ({
-            giftId: item.gift.id,
-            quantity: item.quantity,
-          })),
+          items: orderItems,
         }),
       });
       const data = await response.json();
@@ -326,6 +329,9 @@ export function GiftRegistry({
         throw new Error(
           data?.error?.message ?? "Nao foi possivel iniciar o checkout.",
         );
+      }
+      if (typeof data?.orderPublicId === "string") {
+        rememberPendingCheckout(data.orderPublicId, orderItems);
       }
 
       setModalOpen(false);

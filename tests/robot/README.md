@@ -29,9 +29,9 @@ Precisa do Google Chrome instalado, como os outros testes com Playwright do proj
 |---|---|
 | Noivos cadastram convidados | A área logada bloqueia quem não entrou; senha errada mostra erro; entra; cadastra uma família de 3 pessoas (uma criança) e uma convidada avulsa |
 | Convidado confirma presença | Busca pelo nome; vê só o grupo da família; marca quem vai e quem não vai; envia; ao buscar de novo, aparece "Já respondeu" e os botões ficam bloqueados |
-| Compra com Pix | Adiciona 2 presentes e aumenta a quantidade de um; preenche o carrinho; o checkout abre em outra aba; paga; a tela de sucesso mostra "Pago"; recarregar a página não duplica o pagamento nem o email |
-| Cartão com webhook perdido | Paga no cartão sem o webhook chegar; a tela de sucesso confirma o pagamento sozinha, consultando a InfinitePay |
-| Desistência | Cancela no checkout; o pedido não vira pago e nenhum email é enviado |
+| Compra com Pix | Adiciona 2 presentes e aumenta a quantidade de um; preenche o carrinho; o checkout abre em outra aba; com o checkout aberto, põe mais um presente no carrinho; paga; a tela de sucesso mostra "Pago"; só o presente novo continua no carrinho; recarregar a página não duplica o pagamento nem o email |
+| Cartão com webhook perdido | Paga no cartão sem o webhook chegar; a tela de sucesso confirma o pagamento sozinha, consultando a InfinitePay; o carrinho esvazia |
+| Desistência | Cancela no checkout; o pedido não vira pago, nenhum email é enviado e o carrinho continua cheio para tentar de novo |
 | Noivos conferem | Os presentes pagos aparecem no painel e o cancelado não; o recado do RSVP aparece |
 | Cerimonialista | Entra; o status de cada convidado está certo (confirmado, recusado, pendente); "Sair" encerra a sessão |
 | Noivos saem | "Sair" encerra a sessão |

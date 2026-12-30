@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { settlePaidCheckout } from "@/lib/cart-storage";
+
 type OrderStatusResponse = {
   publicId: string;
   status: string;
@@ -81,6 +83,11 @@ export function OrderStatusCard({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoCheck, orderId, orderNsu]);
+
+  // Pagamento confirmado: os presentes desse pedido saem do carrinho salvo no navegador.
+  useEffect(() => {
+    if (data?.status === "paid") settlePaidCheckout(data.publicId);
+  }, [data?.status, data?.publicId]);
 
   const helperText = useMemo(() => {
     if (!data) return "";
